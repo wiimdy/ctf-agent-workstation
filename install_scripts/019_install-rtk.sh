@@ -19,6 +19,6 @@ while read -r name source; do
     continue
   fi
   if ! have_cmd "$name"; then
-    with_lock cargo cargo install --git "$source"
+    with_lock cargo cargo install --git "$source" "$name"
   fi
 done < "$SCRIPT_DIR/requirements-cargo.txt"
