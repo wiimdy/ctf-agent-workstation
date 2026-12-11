@@ -5900,6 +5900,30 @@ $("#btn-import-test").addEventListener("click", async () => {
   }
 });
 
+$("#btn-import-save").addEventListener("click", async () => {
+  const statusEl = $("#import-status");
+  const res = await api("/api/connections/save", {
+    method: "POST",
+    body: JSON.stringify({
+      plugin: $("#import-plugin").value,
+      config: getImportConfig(),
+    }),
+  });
+  if (!res) return;
+  const data = await res.json().catch(() => ({}));
+  statusEl.classList.remove("hidden");
+  if (!res.ok) {
+    statusEl.textContent = data.error || "Save failed";
+    statusEl.className = "import-status import-status-error";
+    return;
+  }
+  statusEl.textContent =
+    "Connection saved. New challenges are checked every 5 minutes; sync from + Add Challenge.";
+  statusEl.className = "import-status import-status-ok";
+  showToast("Connection saved", "success");
+  await loadConnections();
+});
+
 $("#btn-import-fetch").addEventListener("click", async () => {
   importPluginConfig = getImportConfig();
   importPhase("loading");

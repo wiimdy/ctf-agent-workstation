@@ -10554,6 +10554,41 @@ async def list_connections(request: Request) -> JSONResponse:
     return JSONResponse(load_connections())
 
 
+async def save_connection(request: Request) -> JSONResponse:
+    """Save platform credentials without importing, e.g. before a CTF opens.
+
+    The saved connection then shows up for Sync and the background poll, so
+    challenges can be pulled as soon as the event releases them.
+    """
+    if err := require_auth(request):
+        return err
+    if err := require_csrf(request):
+        return err
+
+    body, json_err = await read_json_object(request)
+    if json_err:
+        return json_err
+    plugin_name = str_field(body.get("plugin", ""))
+    config = body.get("config", {})
+    if not isinstance(config, dict):
+        return JSONResponse({"error": "config must be an object"}, status_code=400)
+
+    plugin = get_plugin(plugin_name)
+    if not plugin:
+        return JSONResponse(
+            {"error": f"Unknown plugin: {plugin_name}"},
+            status_code=404,
+        )
+    source_url = str_field(plugin.source_url(config))
+    if not source_url:
+        return JSONResponse(
+            {"error": "Platform URL is required"}, status_code=400
+        )
+
+    conn_id = save_plugin_connection(plugin_name, plugin, config, source_url)
+    return JSONResponse({"ok": True, "id": conn_id})
+
+
 async def delete_connection(request: Request) -> JSONResponse:
     if err := require_auth(request):
         return err
@@ -13232,6 +13267,7 @@ routes = [
     Route("/api/plugins/submit-flag", plugin_submit_flag, methods=["POST"]),
     Route("/api/agent/submit-answer", agent_submit_answer, methods=["POST"]),
     Route("/api/connections", list_connections, methods=["GET"]),
+    Route("/api/connections/save", save_connection, methods=["POST"]),
     Route("/api/connections/delete", delete_connection, methods=["POST"]),
     Route("/api/connections/sync", sync_connection, methods=["POST"]),
     Route("/api/connections/poll", poll_connections, methods=["GET"]),
