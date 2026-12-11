@@ -55,6 +55,7 @@ Agents are effective out of the box, but get better with **skills** — structur
 - Claude Code (via `claude-agent-sdk`) and Codex (via `codex app-server`, JSON-RPC over stdio)
 - Per-agent model selection — Claude: Opus 5.5 (default), Sonnet/Haiku 5.5, Fable 5.2, older Opus/Sonnet, plus every model the `ANTHROPIC_API_KEY` can see; Codex: discovered from local cache/config; OpenCode: `openai/gpt-5.6-sol` (default) plus every current model the `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` can see
 - API-key model lists are fetched in the background from the provider APIs, so access-gated models (Anthropic Cyber Verification Program tiers, OpenAI Daybreak) appear once the account is granted them
+- Codex Daybreak Blue: set `CODEX_DAYBREAK=1` in the service environment to request it on every turn (including goal-driven turns) for models the signed-in ChatGPT account has Daybreak for. OpenAI only answers Daybreak requests from Codex sessions signed in with an authorized hardware key; from any other session every turn fails, so leave it unset otherwise
 - Per-agent reasoning effort — Claude low/medium/high/max; Codex discovered (default XHigh), compatibility-guarded so unsupported combos fall back instead of failing
 - Per-provider session resume (Claude session id, Codex thread id, OpenCode session id) and a persistent default-agent toggle
 

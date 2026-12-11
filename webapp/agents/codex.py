@@ -17,6 +17,7 @@ CODEX_AUTH_FILE = Path.home() / ".codex" / "auth.json"
 CODEX_CONFIG_FILE = Path.home() / ".codex" / "config.toml"
 CODEX_MODELS_CACHE_FILE = Path.home() / ".codex" / "models_cache.json"
 CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
+CODEX_DAYBREAK_ENV = "CODEX_DAYBREAK"
 CODEX_USAGE_API = "https://chatgpt.com/backend-api/wham/usage"
 REASONING_LEVEL_ORDER = ("minimal", "low", "medium", "high", "xhigh")
 REASONING_LABELS = {
@@ -165,6 +166,36 @@ def _text_elements_for_skill_mentions(
         })
         search_start = idx + len(token)
     return elements
+
+
+def _daybreak_program(model: str) -> str | None:
+    """Return the app-server Daybreak Blue program when enabled and available.
+
+    Codex lists, per model, which cyber access programs the signed-in account
+    may request. Daybreak responses are only shown to sessions signed in with
+    an authorized hardware key, so requesting it from any other session fails
+    every turn. Opt in with CODEX_DAYBREAK=1 after such a sign-in.
+    """
+    if os.environ.get(CODEX_DAYBREAK_ENV) != "1":
+        return None
+    if not model or not CODEX_MODELS_CACHE_FILE.exists():
+        return None
+    try:
+        cache = json.loads(CODEX_MODELS_CACHE_FILE.read_text())
+    except (json.JSONDecodeError, OSError) as exc:
+        log.warning("Cannot read Codex models cache for Daybreak: %s", exc)
+        return None
+    for entry in cache.get("models", []):
+        if not isinstance(entry, dict) or entry.get("slug") != model:
+            continue
+        programs = entry.get("available_access_programs") or {}
+        if (
+            programs.get("daybreak_availability") == "available"
+            and "daybreak_blue" in (programs.get("cyber") or [])
+        ):
+            return "daybreakBlue"
+        return None
+    return None
 
 
 def _model_reasoning_map() -> dict[str, set[str]]:
@@ -1978,6 +2009,11 @@ async def _run_agent_sdk(
 
     # Build the command to spawn
     cmd = ["codex", "app-server", "--listen", "stdio://"]
+    # Goal-driven turns only keep Daybreak when the thread is Daybreak-enabled
+    # and program propagation is on; a per-turn request alone is dropped.
+    cyber_program = _daybreak_program(model)
+    if cyber_program:
+        cmd.extend(["-c", "features.daybreak_program_propagation=true"])
 
     log.info("Spawning codex app-server: %s (cwd=%s)", cmd, cwd_str)
 
@@ -2220,6 +2256,8 @@ async def _run_agent_sdk(
                 "approvalPolicy": "never",
                 "sandbox": "danger-full-access",
             }
+            if cyber_program:
+                thread_params["daybreakEnabled"] = True
             # Add notify_teammates dynamic tool for parallel mode
             dynamic_tools = []
             if challenge_id and run_id:
@@ -2362,6 +2400,9 @@ async def _run_agent_sdk(
             resolved = _resolve_effort(model, effort)
             if resolved:
                 turn_params["effort"] = resolved
+        if cyber_program:
+            turn_params["cyberAccessProgram"] = cyber_program
+            log.info("Requesting Codex cyber access program: %s", cyber_program)
         # Full access sandbox for CTF work
         turn_params["sandboxPolicy"] = {"type": "dangerFullAccess"}
 
