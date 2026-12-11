@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from .base import AgentProvider
+from .base import AgentProvider, BackgroundModelCache
 
 log = logging.getLogger("ctf-solver.claude")
 
@@ -663,25 +663,80 @@ def _get_usage_data() -> dict | None:
 
 
 # ---------------------------------------------------------------------------
+# Model discovery
+# ---------------------------------------------------------------------------
+
+DEFAULT_MODEL = "claude-opus-5-5"
+STATIC_MODELS: tuple[tuple[str, str], ...] = (
+    ("", "Provider default"),
+    ("claude-opus-5-5", "Opus 5.5"),
+    ("claude-sonnet-5-5", "Sonnet 5.5"),
+    ("claude-haiku-5-5", "Haiku 5.5"),
+    ("claude-fable-5-2", "Fable 5.2"),
+    ("claude-opus-5", "Opus 5"),
+    ("claude-opus-4-8", "Opus 4.8"),
+    ("claude-opus-4-7", "Opus 4.7"),
+    ("claude-opus-4-6[1m]", "Opus 4.6 (1M)"),
+    ("claude-sonnet-4-6", "Sonnet 4.6"),
+)
+ANTHROPIC_MODELS_API = "https://api.anthropic.com/v1/models?limit=100"
+MODEL_CACHE_TTL_SECONDS = 600
+MODEL_FETCH_TIMEOUT_SECONDS = 10
+
+
+def fetch_anthropic_models(api_key: str) -> list[tuple[str, str]]:
+    """Return (id, display_name) for every model the key can use."""
+    import requests
+
+    resp = requests.get(
+        ANTHROPIC_MODELS_API,
+        headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        timeout=MODEL_FETCH_TIMEOUT_SECONDS,
+    )
+    resp.raise_for_status()
+    return [
+        (m["id"], m.get("display_name") or m["id"])
+        for m in resp.json().get("data", [])
+        if m.get("id")
+    ]
+
+
+def _discover_models() -> tuple[tuple[str, str], ...]:
+    """Static list plus every model the API key can see.
+
+    Access-gated models (e.g. Cyber Verification Program tiers) show up here
+    once granted to the key's workspace, without a code change.
+    """
+    discovered: list[tuple[str, str]] = []
+    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if api_key:
+        discovered = fetch_anthropic_models(api_key)
+
+    seen: set[str] = set()
+    merged: list[tuple[str, str]] = []
+    for value, label in [*STATIC_MODELS, *discovered]:
+        if value not in seen:
+            seen.add(value)
+            merged.append((value, label.removeprefix("Claude ")))
+    return tuple(merged)
+
+
+_model_cache = BackgroundModelCache(
+    _discover_models, STATIC_MODELS, MODEL_CACHE_TTL_SECONDS
+)
+
+
+# ---------------------------------------------------------------------------
 # Provider definition
 # ---------------------------------------------------------------------------
 
 provider = AgentProvider(
     name="claude",
     label="Claude",
-    models=(
-        ("", "Provider default"),
-        ("claude-fable-5", "Fable 5.0"),
-        ("claude-opus-4-8", "Opus 4.8"),
-        ("claude-opus-4-7", "Opus 4.7"),
-        ("claude-sonnet-4-6", "Sonnet 4.6"),
-        ("claude-opus-4-6", "Opus 4.6"),
-        ("claude-opus-4-6[1m]", "Opus 4.6 (1M)"),
-        ("claude-opus-4-5-20251101", "Opus 4.5"),
-        ("claude-haiku-4-5-20251001", "Haiku 4.5"),
-        ("claude-sonnet-4-5-20250929", "Sonnet 4.5"),
-    ),
-    default_model="claude-opus-4-6[1m]",
+    models=STATIC_MODELS,
+    get_models=_model_cache.get,
+    metadata_uses_discovery=True,
+    default_model=DEFAULT_MODEL,
     auth_connect_command="claude auth login",
     badge_mode="model",
     build_command=_build_command,

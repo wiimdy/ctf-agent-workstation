@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +40,9 @@ class AgentProvider:
     # of build_command + subprocess. Signature:
     #   async def run_agent(prompt, model, effort, cwd, continue_session, session_state, **kw) -> AsyncIterator[dict]
     run_agent: RunAgent | None = None
+    # When True, the UI metadata uses get_models() (must be non-blocking,
+    # e.g. BackgroundModelCache.get) instead of the static `models` list.
+    metadata_uses_discovery: bool = False
     set_thread_goal: SetThreadGoal | None = None
     clear_thread_goal: ClearThreadGoal | None = None
 
@@ -74,3 +80,47 @@ class AgentProvider:
             ],
             "default_effort": self.default_effort,
         }
+
+
+class BackgroundModelCache:
+    """Model list fetched off the request path.
+
+    `get()` never blocks: it returns the last fetched list (or the static
+    fallback) and starts a background refresh when the cache is stale.
+    """
+
+    def __init__(
+        self,
+        fetch: Callable[[], tuple[tuple[str, str], ...]],
+        fallback: tuple[tuple[str, str], ...],
+        ttl_seconds: float,
+    ) -> None:
+        self._fetch = fetch
+        self._fallback = fallback
+        self._ttl = ttl_seconds
+        self._models: tuple[tuple[str, str], ...] = ()
+        self._fetched_at = 0.0
+        self._lock = threading.Lock()
+        self._refreshing = False
+
+    def _refresh(self) -> None:
+        try:
+            models = self._fetch()
+            with self._lock:
+                self._models = models
+                self._fetched_at = time.monotonic()
+        except Exception:
+            logging.getLogger("ctf-solver.models").warning(
+                "Model discovery failed", exc_info=True
+            )
+        finally:
+            with self._lock:
+                self._refreshing = False
+
+    def get(self) -> tuple[tuple[str, str], ...]:
+        with self._lock:
+            stale = time.monotonic() - self._fetched_at >= self._ttl
+            if stale and not self._refreshing:
+                self._refreshing = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+            return self._models or self._fallback

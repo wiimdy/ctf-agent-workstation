@@ -162,6 +162,7 @@ AUTH_COMMANDS = {
 AUTH_STATUS_COMMANDS = {
     "claude": ("claude", "auth", "status", "--json"),
     "codex": ("codex", "login", "status"),
+    "opencode": ("opencode", "auth", "list"),
 }
 _agent_auth_sessions: dict[str, dict] = {}
 
@@ -7013,7 +7014,10 @@ async def _run_agent_sdk_path(
             etype = event.get("type", "")
 
             if etype in ("assistant", "user", "result"):
-                if not saw_message and session_state.get("claude_session_id"):
+                if not saw_message and (
+                    session_state.get("claude_session_id")
+                    or session_state.get("opencode_session_id")
+                ):
                     save_metadata(challenge)
                 saw_message = True
             if etype == "error":
@@ -7426,6 +7430,7 @@ async def run_agent_task(
     has_session = bool(
         session_state_for_prompt.get("claude_session_id")
         or session_state_for_prompt.get("codex_thread_id")
+        or session_state_for_prompt.get("opencode_session_id")
     )
 
     if continue_msg and has_session:
@@ -7979,6 +7984,29 @@ def _run_auth_status_command(agent: str) -> dict:
         result["rows"] = rows
         if not connected and text:
             result["error"] = text[:300]
+        return result
+
+    if agent == "opencode":
+        # `opencode auth list` lists stored credentials and detected env keys,
+        # e.g. "2 environment variables" / "0 credentials".
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+        counts = [
+            int(n) for n in re.findall(
+                r"(\d+)\s+(?:credentials?|environment variables?)", plain
+            )
+        ]
+        connected = completed.returncode == 0 and any(counts)
+        result["connected"] = connected
+        providers = re.findall(r"●\s+(\S+)\s+[A-Z_]+_API_KEY", plain)
+        result["rows"] = [{
+            "label": "Method" if connected else "Status",
+            "value": (
+                f"API key env: {', '.join(providers)}" if providers
+                else ("Stored credentials" if connected else "No API key configured")
+            ),
+        }]
+        if not connected:
+            result["error"] = "Set OPENAI_API_KEY or ANTHROPIC_API_KEY in the service env"
         return result
 
     result["error"] = text[:300] if text else "Unknown auth status"
@@ -9078,13 +9106,18 @@ def _static_provider_metadata(provider) -> dict:
     paths spawn. The static models list is always available and sufficient
     for the UI.
     """
+    models = (
+        provider.resolved_models()
+        if provider.metadata_uses_discovery
+        else provider.models
+    )
     return {
         "name": provider.name,
         "label": provider.label,
         "models": [
             {"value": value, "label": label}
-            for value, label in provider.models
-        ] if provider.models else [
+            for value, label in models
+        ] if models else [
             {"value": "", "label": "Provider default"}
         ],
         "default_model": provider.default_model,
@@ -12822,9 +12855,14 @@ async def lifespan(app):
 
 ADVISOR_RUN_ID = "advisor"
 ADVISOR_MAX_MESSAGES = 400
-# The advisor defaults to Claude Sonnet 4.6 (fast/cheap for read+research),
+# The advisor defaults to Claude Sonnet 5.5 (fast/cheap for read+research),
 # independent of the solver default. Other providers use their own default.
-ADVISOR_DEFAULT_MODEL = "claude-sonnet-4-6"
+ADVISOR_DEFAULT_MODEL = "claude-sonnet-5-5"
+
+
+# The advisor relies on in-process tools (read_transcript, relay) that only the
+# Claude SDK and Codex app-server paths can expose.
+ADVISOR_UNSUPPORTED_AGENTS = {"opencode"}
 
 
 def _advisor_default_model(agent: str) -> str:
@@ -13111,6 +13149,11 @@ async def advisor_send(request: Request) -> JSONResponse:
         if agent not in VALID_AGENTS:
             return JSONResponse({"error": f"invalid agent: {agent}"},
                                 status_code=400)
+        if agent in ADVISOR_UNSUPPORTED_AGENTS:
+            return JSONResponse(
+                {"error": f"{agent} cannot run the advisor (needs in-process tools); use claude or codex"},
+                status_code=400,
+            )
         s["agent"] = agent
         s["model"] = str_field(body.get("model", "")) or _advisor_default_model(agent)
         s["effort"] = str_field(body.get("effort", ""))

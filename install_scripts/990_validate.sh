@@ -67,6 +67,7 @@ check_cmd docker docker --version
 
 check_cmd claude claude --version
 check_cmd codex codex --version
+check_cmd opencode opencode --version
 
 check_cmd apktool apktool --version
 check_cmd jadx jadx --version

@@ -1,6 +1,6 @@
 # ctf-agent-orchestrator
 
-An AI-powered CTF solving workstation. It provisions a cloud VM pre-loaded with reverse-engineering, forensics, crypto, pwn, and web tooling, then lets you throw CTF challenges at one or more AI agents — **Claude Code** and **Codex** — through a web UI. Run a single agent, race several in parallel, or fan challenges out to a fleet of disposable worker VMs.
+An AI-powered CTF solving workstation. It provisions a cloud VM pre-loaded with reverse-engineering, forensics, crypto, pwn, and web tooling, then lets you throw CTF challenges at one or more AI agents — **Claude Code**, **Codex**, and **OpenCode** — through a web UI. Run a single agent, race several in parallel, or fan challenges out to a fleet of disposable worker VMs.
 
 ```
 ┌──────────┐   challenge    ┌─────────────────────┐   spawns    ┌──────────────┐
@@ -18,7 +18,8 @@ Agents are effective out of the box, but get better with **skills** — structur
 ## Features
 
 **Agents & solving**
-- **Claude Code and Codex**, via their native SDK/integration paths. Pick model and reasoning effort per agent.
+- **Claude Code, Codex, and OpenCode**, via their native SDK/integration paths. Pick model and reasoning effort per agent.
+- **OpenCode** drives OpenAI (or Anthropic) models straight from an API key — useful when an OpenAI org's key cannot be used with Codex (e.g. orgs on the ChatGPT API-credit benefit).
 - **Parallel mode** — add multiple agent rows to race the same challenge. Each agent gets an isolated workspace and shares validated breakthroughs through working notes and the `notify_teammates` tool.
 - **Steering** — send mid-solve guidance; the agent resumes from its current session with your message.
 - **Resume / Retry / Solve / Unsolve** — resume from saved session state, restart fresh, or manually override status.
@@ -52,9 +53,10 @@ Agents are effective out of the box, but get better with **skills** — structur
 
 **Agents & models**
 - Claude Code (via `claude-agent-sdk`) and Codex (via `codex app-server`, JSON-RPC over stdio)
-- Per-agent model selection — Claude: Opus 4.8/4.7/4.6/4.5, Sonnet 4.6/4.5, Haiku 4.5, Fable 5 (default Opus 4.6 1M); Codex: discovered from local cache/config
+- Per-agent model selection — Claude: Opus 5.5 (default), Sonnet/Haiku 5.5, Fable 5.2, older Opus/Sonnet, plus every model the `ANTHROPIC_API_KEY` can see; Codex: discovered from local cache/config; OpenCode: `openai/gpt-5.6-sol` (default) plus every current model the `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` can see
+- API-key model lists are fetched in the background from the provider APIs, so access-gated models (Anthropic Cyber Verification Program tiers, OpenAI Daybreak) appear once the account is granted them
 - Per-agent reasoning effort — Claude low/medium/high/max; Codex discovered (default XHigh), compatibility-guarded so unsupported combos fall back instead of failing
-- Per-provider session resume (Claude session id, Codex thread id) and a persistent default-agent toggle
+- Per-provider session resume (Claude session id, Codex thread id, OpenCode session id) and a persistent default-agent toggle
 
 **Solving & collaboration**
 - Single and parallel solving modes; race multiple agents on one challenge, or add runs to an existing challenge (promotes single → parallel)
@@ -117,8 +119,9 @@ Agents are effective out of the box, but get better with **skills** — structur
 
 | Agent | Models | Effort levels | Resume | Collaboration | Steering |
 |-------|--------|---------------|--------|---------------|----------|
-| **Claude Code** | Provider default, Fable 5, Opus 4.8/4.7/4.6/4.5, Sonnet 4.6/4.5, Haiku 4.5 (default **Opus 4.6 1M**) | Provider default, Low, Medium, High, Max (default **High**) | ✅ | `notify_teammates`, working notes | ✅ |
+| **Claude Code** | Provider default, Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2, Opus 5/4.8/4.7/4.6 + models visible to `ANTHROPIC_API_KEY` (default **Opus 5.5**) | Provider default, Low, Medium, High, Max (default **High**) | ✅ | `notify_teammates`, working notes | ✅ |
 | **Codex** | Discovered from local Codex cache/config | Per-model; common fallback Low, Medium, High, XHigh (default **XHigh**) | ✅ | `notify_teammates`, working notes | ✅ |
+| **OpenCode** | `openai/gpt-5.6-sol` (default) + models visible to the configured API keys | Provider default, Low, Medium, High, XHigh (default **High**) | ✅ | Working notes; teammate broadcasts delivered between turns | ✅ |
 
 Two or more agent rows on a challenge automatically create a parallel run.
 
@@ -152,6 +155,17 @@ ssh root@$(terraform output -raw external_ip)
 claude auth login      # Claude Code
 codex login            # Codex
 ```
+
+To use API keys instead (required for OpenCode), put them in an env file loaded by the service:
+
+```bash
+printf 'ANTHROPIC_API_KEY=...\nOPENAI_API_KEY=...\n' > /root/.ctf-agent.env && chmod 600 /root/.ctf-agent.env
+mkdir -p /etc/systemd/system/ctf-solver.service.d
+printf '[Service]\nEnvironmentFile=/root/.ctf-agent.env\n' > /etc/systemd/system/ctf-solver.service.d/apikey.conf
+systemctl daemon-reload && systemctl restart ctf-solver
+```
+
+OpenCode cannot run the per-challenge Advisor (it needs in-process tools); use Claude or Codex for that.
 
 ### 3. Solve from the web UI
 
@@ -189,7 +203,8 @@ The webapp symlinks selected skills into each run's `.claude/skills` and `.codex
 infra/            Terraform configs (Hetzner, DigitalOcean, GCP)
 install_scripts/  Numbered provisioning scripts (tools, CLIs, deps); run.sh, lib/ helpers
 webapp/           Starlette/ASGI app — challenge management + agent streaming
-  agents/         Agent provider implementations (Claude, Codex) + broadcast bus
+  agents/         Agent provider implementations (Claude, Codex, OpenCode) + broadcast bus
+  tests/          Unit tests (`uvx pytest webapp/tests`)
   plugins/        CTF platform integrations (CTFd, rCTF, HTB, CDDC, Cywaria, SAS)
   swarm*.py       Remote GCP worker dispatch (manager, runner, exec)
   static/         Frontend (vanilla JS, CSS)
